@@ -95,7 +95,7 @@ select:focus-visible, summary:focus-visible {
 }
 #export { border-color: var(--line-strong); }
 
-.topbar, main {
+.topbar, main, .site-credit {
   width: min(1536px, calc(100% - 2 * var(--page-inset)));
   margin-inline: auto;
 }
@@ -174,7 +174,7 @@ main {
   display: grid;
   grid-template-columns: minmax(195px, 232px) minmax(292px, 354px) minmax(0, 1fr);
   align-items: stretch;
-  margin-block: 14px 32px;
+  margin-block: 14px 0;
   border: 1px solid var(--line);
   background: var(--surface);
   box-shadow: 0 28px 70px #0006;
@@ -405,6 +405,23 @@ canvas {
 .preview-foot .reference-image { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .reference-image select { width: auto; max-width: min(36ch, 52vw); padding: 4px 6px; }
 #status:empty { display: none; }
+
+.site-credit {
+  padding: 12px var(--panel-inset) 24px;
+  color: var(--muted);
+  text-align: end;
+  font-size: 12px;
+}
+
+.site-credit a {
+  color: var(--ink);
+  text-decoration-color: var(--subtle);
+  text-underline-offset: 3px;
+}
+
+.site-credit a:hover, .site-credit a:focus-visible {
+  text-decoration-color: var(--accent-bright);
+}
 
 @media (max-width: 1060px) {
   main { grid-template-columns: minmax(178px, 230px) minmax(0, 1fr); }
@@ -790,6 +807,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     </div>
   </section>
 </main>
+<footer class="site-credit">
+  By Jorkit · <a href="https://x.com/JorkfitSFW" target="_blank" rel="noopener noreferrer">@JorkfitSFW</a>
+</footer>
 
 <script>
 'use strict';
