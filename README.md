@@ -26,11 +26,11 @@ To add a reply, select a post from **Posts** and click **Add reply**. To embed a
 2. Pick a **Device** and **Theme**.
 3. If you added a video, select its attachment, seek to the frame you want, and click **Use current frame**. The PNG shows that frame with a play icon.
 4. Select a pixel width next to **Export PNG**. To use an attachment’s width, choose **Match image width**, then choose the attachment under **Reference image** below the preview.
-5. Check the preview, then click **Export PNG**. Wait for the download before switching views. The PNG has a timestamp in its filename.
+5. Check the preview, then click **Export PNG**. The PNG has a timestamp in its filename and uses the view and settings you selected when you clicked.
 
 ## Save your work and reopen it
 
-Wait for **Preparing media…** to clear. Click **Save scene** before closing, reloading, or opening another scene. The downloaded JSON file keeps your accounts, posts, images, and selected video frames.
+Click **Save scene** before closing, reloading, or opening another scene. The downloaded JSON file keeps your accounts, posts, images, and selected video frames.
 
 Click **Open scene** and choose that JSON file to resume. Keep your original video files if you want to select a different frame later. Select the video attachment and click **Attach original video**.
 

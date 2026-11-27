@@ -865,9 +865,11 @@ let catalog = 'accounts';
 const catalogSearch = { accounts: '', posts: '' };
 let catalogAuthor = '';
 let nextId = 1;
-const currentAccount = () => scene.accounts.find(account => account.id === scene.accountId);
-const currentPost = () => scene.posts.find(post => post.id === scene.postId);
-const authorOf = post => scene.accounts.find(account => account.id === post.author);
+let pendingAccountImages = 0;
+let exporting = false;
+const currentAccount = (state = scene) => state.accounts.find(account => account.id === state.accountId);
+const currentPost = (state = scene) => state.posts.find(post => post.id === state.postId);
+const authorOf = (post, state = scene) => state.accounts.find(account => account.id === post.author);
 const handle = account => '@' + account.handle.replace(/^@+/, '');
 const displayName = account => account.name || handle(account);
 const postTitle = post => post.text.trim().replace(/\s+/g, ' ').slice(0, 70) || (post.media.length ? post.media[0].name : 'Untitled post');
@@ -1108,6 +1110,9 @@ function connectForm(panel, getItem, fields) {
     const sourceScene = scene;
     const source = field.files[0];
     field.value = '';
+    pendingAccountImages++;
+    syncDownloadActions();
+    status('Preparing media…');
     try {
       const data = await prepareImage(source, imageSizes[key]);
       if (scene !== sourceScene || ![...scene.accounts, ...scene.posts].includes(item)) return;
@@ -1117,6 +1122,9 @@ function connectForm(panel, getItem, fields) {
       syncForms();
     } catch {
       status('Could not read the image. Choose a PNG, JPEG, or GIF.');
+    } finally {
+      pendingAccountImages--;
+      syncDownloadActions();
     }
   });
   panel.addEventListener('click', event => {
@@ -1384,6 +1392,7 @@ function readScene(data) {
 }
 
 $('save-scene').addEventListener('click', () => {
+  if ($('save-scene').disabled) return;
   download(new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' }), 'fiera-x-scene.json');
   status('Scene downloaded.');
 });
@@ -1442,6 +1451,12 @@ const player = $('clip');
 let selectedClip = null;
 let playerSource = '';
 let attaching = false;
+
+function syncDownloadActions() {
+  const preparingMedia = attaching || pendingAccountImages > 0;
+  $('save-scene').disabled = preparingMedia;
+  $('export').disabled = preparingMedia || exporting;
+}
 
 function clipTime(seconds) {
   const total = Math.floor(seconds || 0);
@@ -1583,6 +1598,7 @@ async function attachFiles(files) {
     return;
   }
   attaching = true;
+  syncDownloadActions();
   syncMedia();
   const rejected = [];
   let added = 0;
@@ -1616,6 +1632,7 @@ async function attachFiles(files) {
     }
   } finally {
     attaching = false;
+    syncDownloadActions();
     syncMedia();
     syncCatalog();
     scheduleRender();
@@ -1688,15 +1705,18 @@ $('clip-file').addEventListener('change', async event => {
 });
 
 const imageCache = new Map();
-function getImage(data) {
+function getImage(data, cache = imageCache) {
   if (!data) return null;
-  if (!imageCache.has(data)) {
-    const image = new Image();
-    image.onload = scheduleRender;
-    image.src = data;
-    imageCache.set(data, image);
+  let image = cache.get(data);
+  if (!image) {
+    image = imageCache.get(data);
+    if (!image) {
+      image = new Image();
+      if (cache === imageCache) image.onload = scheduleRender;
+      image.src = data;
+    }
+    cache.set(data, image);
   }
-  const image = imageCache.get(data);
   return image.complete && image.naturalWidth ? image : null;
 }
 function pruneImages() {
@@ -1747,7 +1767,7 @@ const badge = new Path2D('M12 1.6 14.4 4l3.4-.2.9 3.3 3 1.9-1.1 3.1 1.1 3.1-3 1.
 const canvas = $('preview');
 const measure = document.createElement('canvas').getContext('2d');
 
-function painter(ctx, color, width) {
+function painter(ctx, color, width, readImage) {
   const typeface = 'Arial, sans-serif';
   const setFont = (size, weight) => { ctx.font = weight + ' ' + size + 'px ' + typeface; };
   function text(value, x, y, size = 15, weight = 400, fill = color.ink) {
@@ -1883,7 +1903,7 @@ function painter(ctx, color, width) {
     ctx.restore();
   }
   function avatar(account, x, y, diameter) {
-    const image = getImage(account.avatar);
+    const image = readImage(account.avatar);
     fitImage(image, x, y, diameter, diameter, diameter / 2);
     if (image) return;
     const initial = Array.from((account.name || account.handle).trim())[0]?.toUpperCase() || '?';
@@ -1891,7 +1911,7 @@ function painter(ctx, color, width) {
     text(initial, x + (diameter - textWidth(initial, size, 700)) / 2, y + (diameter - size) / 2, size, 700);
   }
   function media(items, x, y, w) {
-    const images = items.map(item => getImage(item.poster));
+    const images = items.map(item => readImage(item.poster));
     const ratio = images[0] ? images[0].naturalHeight / images[0].naturalWidth : .67;
     const h = Math.round(w * (items.length === 1 ? Math.max(.5, Math.min(4 / 3, ratio)) : .57));
     const gap = 2;
@@ -1933,7 +1953,7 @@ function painter(ctx, color, width) {
     ctx.restore();
     return y + h + 4;
   }
-  return { width, text, textWidth, clipped, wrap, paragraph, rule, verticalRule, box, accountName, pill, icon, fitImage, avatar, media };
+  return { width, text, textWidth, clipped, wrap, paragraph, rule, verticalRule, box, accountName, pill, icon, fitImage, avatar, media, readImage };
 }
 
 function tabs(p, labels, selected, y, color) {
@@ -1952,8 +1972,8 @@ function tabs(p, labels, selected, y, color) {
   return y + 47;
 }
 
-function nav(p, y, color, home) {
-  if (scene.device === 'desktop') return Math.max(y, 535);
+function nav(p, y, color, device, home = false) {
+  if (device === 'desktop') return Math.max(y, 535);
   p.rule(y);
   const names = ['home', 'search', 'grok', 'bell', 'mail'];
   names.forEach((name, index) => {
@@ -1993,14 +2013,10 @@ function actions(p, post, x, y, w, color, detail) {
   return y + (detail ? 36 : 31);
 }
 
-function quotedPost(post) {
-  return scene.posts.find(item => item.id === post.quote);
-}
-
-function quoteCard(p, post, x, y, width, color) {
-  const quoted = quotedPost(post);
+function quoteCard(p, post, x, y, width, color, state) {
+  const quoted = state.posts.find(item => item.id === post.quote);
   if (!quoted) return y;
-  const account = authorOf(quoted);
+  const account = authorOf(quoted, state);
   const picture = quoted.media[0];
   const textWidth = width - (picture ? 94 : 22);
   const lines = p.wrap(quoted.text, textWidth, 13);
@@ -2014,7 +2030,7 @@ function quoteCard(p, post, x, y, width, color) {
   const remaining = x + width - (picture ? 82 : 10) - metaX;
   if (remaining > 20) p.text(p.clipped(handle(account), remaining, 12), metaX, y + 12, 12, 400, color.muted);
   for (const [index, line] of selectedLines.entries()) p.paragraph(line, x + 11, y + 32 + index * 17, textWidth, 13, 17, true);
-  if (picture) p.fitImage(getImage(picture.poster), x + width - 75, y + 10, 64, 68, 7);
+  if (picture) p.fitImage(p.readImage(picture.poster), x + width - 75, y + 10, 64, 68, 7);
   return y + height + 5;
 }
 
@@ -2030,16 +2046,16 @@ function factCheck(p, post, x, y, width, color) {
   return y + height + 5;
 }
 
-function postContent(p, post, x, y, width, color, detail) {
+function postContent(p, post, x, y, width, color, state, detail = false) {
   y = p.paragraph(post.text, x, y, width, detail ? 18 : 15, detail ? 24 : 20, true);
   if (post.media.length) y = p.media(post.media, x, y + 6, width);
-  if (post.quote) y = quoteCard(p, post, x, y + 5, width, color);
+  if (post.quote) y = quoteCard(p, post, x, y + 5, width, color, state);
   if (post.note.trim()) y = factCheck(p, post, x, y + 5, width, color);
   return y;
 }
 
-function feedPost(p, post, y, color, connection) {
-  const account = authorOf(post);
+function feedPost(p, post, y, color, state, connection) {
+  const account = authorOf(post, state);
   const top = y;
   p.avatar(account, 14, y + 12, 40);
   const x = 64;
@@ -2050,13 +2066,13 @@ function feedPost(p, post, y, color, connection) {
   p.text(p.clipped(handle(account) + time, p.width - 35 - metaX, 14), metaX, y + 13, 14, 400, color.muted);
   p.icon('more', p.width - 32, y + 10, 19);
   y += 33;
-  const parent = scene.posts.find(item => item.id === post.parent);
+  const parent = state.posts.find(item => item.id === post.parent);
   if (parent) {
     p.text('Replying to ', x, y, 13, 400, color.muted);
-    p.text(handle(authorOf(parent)), x + p.textWidth('Replying to ', 13), y, 13, 400, blue);
+    p.text(handle(authorOf(parent, state)), x + p.textWidth('Replying to ', 13), y, 13, 400, blue);
     y += 19;
   }
-  y = postContent(p, post, x, y, available, color, false);
+  y = postContent(p, post, x, y, available, color, state);
   y = actions(p, post, x, y + 6, available - 2, color, false);
   if (connection) {
     if (connection.before) p.verticalRule(33, top, 10, 2);
@@ -2071,20 +2087,20 @@ function heading(p, title, color, subtitle = '') {
   if (subtitle) p.text(subtitle, 56, 30, 12, 400, color.muted);
 }
 
-function threadPosts() {
-  let post = currentPost();
+function threadPosts(state) {
+  let post = currentPost(state);
   if (!post) return [];
-  const byId = new Map(scene.posts.map(item => [item.id, item]));
+  const byId = new Map(state.posts.map(item => [item.id, item]));
   while (post.parent && byId.has(post.parent)) post = byId.get(post.parent);
   const children = new Map();
-  for (const item of scene.posts) {
+  for (const item of state.posts) {
     if (!item.parent) continue;
     if (!children.has(item.parent)) children.set(item.parent, []);
     children.get(item.parent).push(item);
   }
   const result = [];
   const stack = [post];
-  while (stack.length && result.length <= scene.limit) {
+  while (stack.length && result.length <= state.limit) {
     const item = stack.pop();
     result.push(item);
     const replies = children.get(item.id) || [];
@@ -2093,51 +2109,51 @@ function threadPosts() {
   return result;
 }
 
-function displayedPosts() {
-  if (scene.mode === 'thread') return threadPosts();
-  if (scene.mode === 'post') {
-    const post = currentPost();
+function displayedPosts(state) {
+  if (state.mode === 'thread') return threadPosts(state);
+  if (state.mode === 'post') {
+    const post = currentPost(state);
     if (!post) return [];
-    return [post, ...scene.posts.filter(item => item.parent === post.id).slice(0, scene.limit)];
+    return [post, ...state.posts.filter(item => item.parent === post.id).slice(0, state.limit)];
   }
-  if (['blocked', 'suspended'].includes(scene.mode)) return [];
-  return scene.posts.filter(post => !post.parent && (scene.mode !== 'profile' || post.author === scene.accountId)).slice(0, scene.limit);
+  if (['blocked', 'suspended'].includes(state.mode)) return [];
+  return state.posts.filter(post => !post.parent && (state.mode !== 'profile' || post.author === state.accountId)).slice(0, state.limit);
 }
 
-function feed(p, color) {
-  if (scene.device === 'desktop') p.text('Home', 16, 16, 20, 700);
+function feed(p, color, state) {
+  if (state.device === 'desktop') p.text('Home', 16, 16, 20, 700);
   else {
-    p.avatar(currentAccount(), 15, 11, 30);
+    p.avatar(currentAccount(state), 15, 11, 30);
     p.icon('x', p.width / 2 - 12, 13, 24, color.ink);
     p.icon('sound', p.width - 35, 15, 21, color.ink);
   }
-  let y = tabs(p, ['For you', 'Following'], scene.feedTab, 49, color);
-  for (const post of displayedPosts()) y = feedPost(p, post, y, color);
-  return nav(p, Math.max(y, 285), color, true);
+  let y = tabs(p, ['For you', 'Following'], state.feedTab, 49, color);
+  for (const post of displayedPosts(state)) y = feedPost(p, post, y, color, state);
+  return nav(p, Math.max(y, 285), color, state.device, true);
 }
 
-function postDetail(p, color) {
+function postDetail(p, color, state) {
   heading(p, 'Post', color);
   p.rule(53);
-  const [post, ...replies] = displayedPosts();
+  const [post, ...replies] = displayedPosts(state);
   if (!post) {
     p.text('No post selected', 16, 72, 15, 400, color.muted);
-    return nav(p, 285, color, false);
+    return nav(p, 285, color, state.device);
   }
-  const account = authorOf(post);
+  const account = authorOf(post, state);
   const content = p.width - 32;
   p.avatar(account, 15, 68, 42);
   p.accountName(account, 67, 70, p.width - 114, 16);
   p.text(handle(account), 67, 91, 14, 400, color.muted);
   p.icon('more', p.width - 35, 75, 21);
   let y = 126;
-  const parent = scene.posts.find(item => item.id === post.parent);
+  const parent = state.posts.find(item => item.id === post.parent);
   if (parent) {
     p.text('Replying to ', 16, y, 14, 400, color.muted);
-    p.text(handle(authorOf(parent)), 16 + p.textWidth('Replying to ', 14), y, 14, 400, blue);
+    p.text(handle(authorOf(parent, state)), 16 + p.textWidth('Replying to ', 14), y, 14, 400, blue);
     y += 23;
   }
-  y = postContent(p, post, 16, y, content, color, true);
+  y = postContent(p, post, 16, y, content, color, state, true);
   const views = compactCount(post.views);
   const bits = [post.stamp, post.client, views ? views + ' Views' : ''].filter(Boolean);
   if (bits.length) {
@@ -2158,26 +2174,26 @@ function postDetail(p, color) {
   p.rule(y, 16, content);
   y = actions(p, post, 18, y + 13, content - 4, color, true);
   p.rule(y);
-  for (const reply of replies) y = feedPost(p, reply, y + 1, color);
-  return nav(p, Math.max(y, 285), color, false);
+  for (const reply of replies) y = feedPost(p, reply, y + 1, color, state);
+  return nav(p, Math.max(y, 285), color, state.device);
 }
 
-function thread(p, color) {
+function thread(p, color, state) {
   heading(p, 'Thread', color);
   p.rule(53);
-  const posts = displayedPosts();
+  const posts = displayedPosts(state);
   let y = 55;
   for (const [index, post] of posts.entries()) {
-    y = feedPost(p, post, y, color, { before: index > 0, after: index + 1 < posts.length });
+    y = feedPost(p, post, y, color, state, { before: index > 0, after: index + 1 < posts.length });
   }
   if (!posts.length) p.text('No post selected', 16, 73, 15, 400, color.muted);
-  return nav(p, Math.max(y, 285), color, false);
+  return nav(p, Math.max(y, 285), color, state.device);
 }
 
 function profileHeader(p, color, account, follow) {
   const bannerHeight = Math.round(p.width / 3);
   const bannerEnd = 52 + bannerHeight;
-  p.fitImage(getImage(account.banner), 0, 52, p.width, bannerHeight, 0);
+  p.fitImage(p.readImage(account.banner), 0, 52, p.width, bannerHeight, 0);
   p.pill(13, bannerEnd - 40, 82, 82, color.bg);
   p.avatar(account, 17, bannerEnd - 36, 74);
   if (follow) {
@@ -2189,9 +2205,9 @@ function profileHeader(p, color, account, follow) {
   return bannerEnd + 109;
 }
 
-function profile(p, color) {
-  const account = currentAccount();
-  const count = scene.posts.filter(post => post.author === account.id).length;
+function profile(p, color, state) {
+  const account = currentAccount(state);
+  const count = state.posts.filter(post => post.author === account.id).length;
   heading(p, displayName(account), color, compactCount(count) + (count === 1 ? ' post' : ' posts'));
   let y = profileHeader(p, color, account, true);
   if (account.bio) y = p.paragraph(account.bio, 16, y, p.width - 32, 15, 20, true) + 10;
@@ -2210,21 +2226,21 @@ function profile(p, color) {
     x += p.textWidth(label, 14) + 16;
   }
   y = tabs(p, ['Posts', 'Replies', 'Media', 'Likes'], 'Posts', y + 27, color);
-  for (const post of displayedPosts()) y = feedPost(p, post, y, color);
-  return nav(p, y, color, false);
+  for (const post of displayedPosts(state)) y = feedPost(p, post, y, color, state);
+  return nav(p, y, color, state.device);
 }
 
-function accountNotice(p, color) {
-  const account = currentAccount();
-  const blocked = scene.mode === 'blocked';
-  heading(p, blocked || scene.showIdentity ? displayName(account) : handle(account), color);
+function accountNotice(p, color, state) {
+  const account = currentAccount(state);
+  const blocked = state.mode === 'blocked';
+  heading(p, blocked || state.showIdentity ? displayName(account) : handle(account), color);
   let y = 95;
   if (blocked) {
     y = profileHeader(p, color, account, false) + 19;
     p.rule(y - 11);
   } else {
     p.rule(53);
-    if (scene.showIdentity) {
+    if (state.showIdentity) {
       p.avatar(account, 16, 75, 66);
       p.accountName(account, 97, 83, p.width - 117, 21);
       p.text(handle(account), 97, 110, 15, 400, color.muted);
@@ -2237,25 +2253,23 @@ function accountNotice(p, color) {
     ? 'You can’t follow ' + handle(account) + ' or interact with their posts.'
     : 'X suspends accounts that violate its rules.';
   y = p.paragraph(message, x, y + 39, p.width - x * 2, 15, 21, true);
-  return nav(p, Math.max(y + 56, 285), color, false);
+  return nav(p, Math.max(y + 56, 285), color, state.device);
 }
 
-function phoneChrome(ctx, frame, color, height) {
-  const p = painter(ctx, color, frame.width);
-  const iphone = scene.device === 'iphone';
+function phoneChrome(p, color, height, device) {
+  const iphone = device === 'iphone';
   p.text(iphone ? '9:41' : '10:08', iphone ? 25 : 18, iphone ? 12 : 8, 14, 700);
   const y = iphone ? 12 : 8;
-  const right = frame.width - 20;
+  const right = p.width - 20;
   if (!iphone) p.text('5G', right - 76, y + 1, 11, 700);
   p.icon('signal', right - 57, y - 1, 17, color.ink);
   p.icon('wifi', right - 39, y, 15, color.ink);
   p.icon('battery', right - 21, y - 1, 21, color.ink);
   const barWidth = iphone ? 128 : 102;
-  p.pill((frame.width - barWidth) / 2, height - (iphone ? 9 : 7), barWidth, 4, color.ink);
+  p.pill((p.width - barWidth) / 2, height - (iphone ? 9 : 7), barWidth, 4, color.ink);
 }
 
-function desktopRails(ctx, frame, color, height) {
-  const p = painter(ctx, color, frame.width);
+function desktopRails(p, frame, color, height, state) {
   const edge = frame.inset + frame.column;
   p.verticalRule(frame.inset - 1, 0, height);
   p.verticalRule(edge, 0, height);
@@ -2266,14 +2280,14 @@ function desktopRails(ctx, frame, color, height) {
   ];
   for (const [index, [icon, label]] of items.entries()) {
     const y = 66 + index * 42;
-    const active = (index === 0 && scene.mode === 'feed') || (icon === 'person' && accountViews.includes(scene.mode));
+    const active = (index === 0 && state.mode === 'feed') || (icon === 'person' && accountViews.includes(state.mode));
     p.icon(icon, 22, y, 22, color.ink, active && index === 0);
     p.text(label, 58, y + 3, 17, active ? 700 : 400);
   }
   p.pill(18, 372, 162, 44, color.button);
   p.text('Post', 81, 386, 16, 700, color.buttonText);
-  const target = accountViews.includes(scene.mode) ? currentAccount() : null;
-  const viewer = target ? scene.accounts.find(account => account !== target) : currentAccount();
+  const target = accountViews.includes(state.mode) ? currentAccount(state) : null;
+  const viewer = target ? state.accounts.find(account => account !== target) : currentAccount(state);
   if (viewer) {
     p.avatar(viewer, 19, 451, 37);
     p.accountName(viewer, 65, 454, 107, 14);
@@ -2284,7 +2298,7 @@ function desktopRails(ctx, frame, color, height) {
   p.pill(x, 9, rail, 43, color.panel);
   p.icon('search', x + 13, 22, 16);
   p.text('Search', x + 38, 23, 14, 400, color.muted);
-  const suggestions = scene.accounts.filter(account => account !== viewer && account !== target).slice(0, 3);
+  const suggestions = state.accounts.filter(account => account !== viewer && account !== target).slice(0, 3);
   if (!suggestions.length) return;
   p.box(x, 67, rail, 50 + suggestions.length * 54, 15, color.line);
   p.text('Who to follow', x + 13, 82, 19, 700);
@@ -2299,15 +2313,16 @@ function desktopRails(ctx, frame, color, height) {
   }
 }
 
-function drawScene(ctx, color) {
-  const frame = deviceFrames[scene.device];
-  const renderView = { feed, post: postDetail, thread, profile, blocked: accountNotice, suspended: accountNotice }[scene.mode];
+function drawScene(ctx, state, readImage) {
+  const color = palettes[state.theme];
+  const frame = deviceFrames[state.device];
+  const renderView = { feed, post: postDetail, thread, profile, blocked: accountNotice, suspended: accountNotice }[state.mode];
   ctx.save();
   ctx.translate(frame.inset, frame.top);
-  const height = frame.top + renderView(painter(ctx, color, frame.column), color) + frame.bottom;
+  const height = frame.top + renderView(painter(ctx, color, frame.column, readImage), color, state) + frame.bottom;
   ctx.restore();
-  if (scene.device === 'desktop') desktopRails(ctx, frame, color, height);
-  else if (frame.top) phoneChrome(ctx, frame, color, height);
+  if (state.device === 'desktop') desktopRails(painter(ctx, color, frame.width, readImage), frame, color, height, state);
+  else if (frame.top) phoneChrome(painter(ctx, color, frame.width, readImage), color, height, state.device);
   return height;
 }
 
@@ -2318,55 +2333,54 @@ function scheduleRender() {
     render();
   });
 }
-function imageReferences() {
-  const candidates = displayedPosts().flatMap(post => post.media.map(item => ({
+function imageReferences(state, readImage) {
+  const candidates = displayedPosts(state).flatMap(post => post.media.map(item => ({
     key: JSON.stringify(['post', post.id, item.id]),
     postId: post.id,
     label: item.name + (item.kind === 'video' ? ' (frame)' : ''),
-    image: getImage(item.poster)
+    image: readImage(item.poster)
   })));
-  const account = currentAccount();
-  if (['profile', 'blocked'].includes(scene.mode) && account.banner) candidates.unshift({
+  const account = currentAccount(state);
+  if (['profile', 'blocked'].includes(state.mode) && account.banner) candidates.unshift({
     key: JSON.stringify(['banner', account.id]),
     label: displayName(account) + ' banner',
-    image: getImage(account.banner)
+    image: readImage(account.banner)
   });
   return candidates;
 }
 
-function pngSize(height) {
-  const sources = scene.matchImageWidth ? imageReferences() : [];
-  const reference = sources.find(candidate => candidate.key === scene.exportReference)
-    || sources.find(candidate => candidate.postId === scene.postId)
+function pngSize(height, state, readImage) {
+  const sources = state.matchImageWidth ? imageReferences(state, readImage) : [];
+  const reference = sources.find(candidate => candidate.key === state.exportReference)
+    || sources.find(candidate => candidate.postId === state.postId)
     || sources[0];
-  const wide = reference?.image?.naturalWidth || scene.exportWidth;
-  return { wide, tall: Math.max(1, Math.round(height * wide / deviceFrames[scene.device].width)), sources, reference };
+  const wide = reference?.image?.naturalWidth || state.exportWidth;
+  return { wide, tall: Math.max(1, Math.round(height * wide / deviceFrames[state.device].width)), sources, reference };
 }
 
 function fitsCanvas(wide, tall) {
   return wide <= canvasMaxEdge && tall <= canvasMaxEdge && wide * tall <= canvasMaxArea;
 }
 
-function drawToCanvas(target, color, height, wide, tall) {
+function drawToCanvas(target, state, readImage, height, wide, tall) {
   target.width = wide;
   target.height = tall;
   const context = target.getContext('2d', { alpha: false });
   if (!context) throw new Error('Canvas unavailable');
-  context.fillStyle = color.bg;
+  context.fillStyle = palettes[state.theme].bg;
   context.fillRect(0, 0, wide, tall);
-  context.scale(wide / deviceFrames[scene.device].width, tall / height);
+  context.scale(wide / deviceFrames[state.device].width, tall / height);
   context.imageSmoothingQuality = 'high';
-  drawScene(context, color);
+  drawScene(context, state, readImage);
 }
 
 function render() {
-  const color = palettes[scene.theme];
-  const height = drawScene(measure, color);
+  const height = drawScene(measure, scene, getImage);
   const scale = Math.min(3, 16000 / height);
   const previewWidth = deviceFrames[scene.device].width;
   canvas.style.setProperty('--preview-width', previewWidth + 'px');
-  drawToCanvas(canvas, color, height, Math.floor(previewWidth * scale), Math.floor(height * scale));
-  const { wide, tall, sources, reference } = pngSize(height);
+  drawToCanvas(canvas, scene, getImage, height, Math.floor(previewWidth * scale), Math.floor(height * scale));
+  const { wide, tall, sources, reference } = pngSize(height, scene, getImage);
   $('reference-label').hidden = !sources.length;
   if (sources.length) {
     const choices = sources.map(candidate => [
@@ -2382,24 +2396,31 @@ function render() {
 }
 
 $('export').addEventListener('click', async () => {
-  const button = $('export');
-  button.disabled = true;
+  if ($('export').disabled) return;
+  exporting = true;
+  syncDownloadActions();
   const output = document.createElement('canvas');
   try {
     status('Rendering PNG…');
-    drawScene(measure, palettes[scene.theme]);
-    await Promise.all([...imageCache.values()].map(image => image.decode().catch(() => {})));
-    const color = palettes[scene.theme];
-    const height = drawScene(measure, color);
-    const { wide, tall } = pngSize(height);
+    const snapshot = {
+      ...scene,
+      accounts: scene.accounts.map(account => ({ ...account })),
+      posts: scene.posts.map(post => ({ ...post, media: post.media.map(item => ({ ...item })) }))
+    };
+    const images = new Map();
+    const readImage = data => getImage(data, images);
+    drawScene(measure, snapshot, readImage);
+    await Promise.allSettled([...images.values()].map(image => image.decode()));
+    const height = drawScene(measure, snapshot, readImage);
+    const { wide, tall } = pngSize(height, snapshot, readImage);
     if (!fitsCanvas(wide, tall)) {
       status('This view exceeds Chrome’s canvas size at the selected width. Show fewer posts or select a smaller PNG width.');
       return;
     }
-    drawToCanvas(output, color, height, wide, tall);
-    const accountSuffix = accountViews.includes(scene.mode) ? '-' + currentAccount().handle.replace(/[^a-z0-9_-]/gi, '') : '';
-    const deviceSuffix = scene.device === 'mobile' ? '' : '-' + scene.device;
-    const name = 'fiera-x-' + scene.mode + accountSuffix + deviceSuffix + '.png';
+    drawToCanvas(output, snapshot, readImage, height, wide, tall);
+    const accountSuffix = accountViews.includes(snapshot.mode) ? '-' + currentAccount(snapshot).handle.replace(/[^a-z0-9_-]/gi, '') : '';
+    const deviceSuffix = snapshot.device === 'mobile' ? '' : '-' + snapshot.device;
+    const name = 'fiera-x-' + snapshot.mode + accountSuffix + deviceSuffix + '.png';
     const blob = await new Promise(resolve => output.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('Could not encode PNG');
     download(blob, name);
@@ -2409,7 +2430,8 @@ $('export').addEventListener('click', async () => {
   } finally {
     output.width = 1;
     output.height = 1;
-    button.disabled = false;
+    exporting = false;
+    syncDownloadActions();
   }
 });
 
